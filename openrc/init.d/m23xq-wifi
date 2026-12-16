@@ -1,0 +1,185 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Karoid
+description="SM-M236L Qualcomm QMI/Modem/WCN3991 Wi-Fi bring-up"
+
+depend() {
+    need localmount
+    before wpa_supplicant dhcpcd
+}
+
+find_by_partname() {
+    want="$1"
+    found=""
+    count=0
+    for ue in /sys/class/block/sd*/uevent; do
+        [ -r "$ue" ] || continue
+        if grep -q "^PARTNAME=${want}$" "$ue" 2>/dev/null; then
+            devname=$(sed -n 's/^DEVNAME=//p' "$ue" | head -n 1)
+            if [ -b "/dev/$devname" ]; then
+                found="/dev/$devname"
+                count=$((count + 1))
+            fi
+        fi
+    done
+    [ "$count" -eq 1 ] && { echo "$found"; return 0; }
+    return 1
+}
+
+start() {
+    ebegin "Bringing up m23xq Qualcomm Wi-Fi stack"
+
+    # Fail loudly if required Qualcomm QMI daemons are missing
+    for bin in /usr/bin/qrtr-ns /usr/bin/pd-mapper /usr/bin/tqftpserv /usr/bin/rmtfs /usr/bin/wlfw-bdf-loader; do
+        if [ ! -x "$bin" ]; then
+            eerror "Missing required binary: $bin (see README.md / AGENTS.md for build instructions)"
+            eend 1
+            return 1
+        fi
+    done
+
+    # Mount apnhlos (firmware_mnt) and modem (firmware-modem) read-only via sysfs PARTNAME
+    APNHLOS_DEV=$(find_by_partname apnhlos || true)
+    if [ -b "${APNHLOS_DEV:-}" ] && ! mountpoint -q /vendor/firmware_mnt; then
+        mkdir -p /vendor/firmware_mnt
+        mount -t vfat -o ro,shortname=lower "$APNHLOS_DEV" /vendor/firmware_mnt 2>/dev/null || true
+    fi
+
+    MODEM_DEV=$(find_by_partname modem || true)
+    if [ -b "${MODEM_DEV:-}" ] && ! mountpoint -q /vendor/firmware-modem; then
+        mkdir -p /vendor/firmware-modem
+        mount -t vfat -o ro,shortname=lower "$MODEM_DEV" /vendor/firmware-modem 2>/dev/null || true
+    fi
+
+    # Mount persist strictly read-only: blockdev --setro + read-only loop + ro,noload
+    # prevents Linux 4.19 ext4 journal replay AND orphan-inode cleanup writes
+    PERSIST_DEV=$(find_by_partname persist || true)
+    if [ -b "${PERSIST_DEV:-}" ] && ! mountpoint -q /mnt/vendor/persist; then
+        mkdir -p /mnt/vendor/persist
+        blockdev --setro "$PERSIST_DEV" 2>/dev/null || true
+        PERSIST_LOOP=$(losetup -r -f --show "$PERSIST_DEV" 2>/dev/null || true)
+        if [ -n "${PERSIST_LOOP:-}" ]; then
+            echo "$PERSIST_LOOP" > /run/m23xq-persist.loop
+            if ! mount -t ext4 -o ro,noload "$PERSIST_LOOP" /mnt/vendor/persist 2>/dev/null; then
+                losetup -d "$PERSIST_LOOP" 2>/dev/null || true
+                rm -f /run/m23xq-persist.loop
+            fi
+        fi
+    fi
+
+    # Override older wlanmdsp.mbn in firmware_mnt with matching vendor image (guard duplicate bind on restart)
+    if [ -f /vendor/firmware/wlanmdsp.mbn ] && [ -f /vendor/firmware_mnt/image/wlanmdsp.mbn ] && \
+       ! mountpoint -q /vendor/firmware_mnt/image/wlanmdsp.mbn; then
+        mount --bind /vendor/firmware/wlanmdsp.mbn /vendor/firmware_mnt/image/wlanmdsp.mbn 2>/dev/null || true
+    fi
+
+    # Ensure firmware symlinks exist in /lib/firmware (skip unmatched globs)
+    mkdir -p /lib/firmware
+    for f in /vendor/firmware-modem/image/* /vendor/firmware_mnt/image/* /vendor/firmware/lagoon_ipa_fws.*; do
+        [ -e "$f" ] && ln -sf "$f" /lib/firmware/ 2>/dev/null || true
+    done
+    [ -f /vendor/firmware/wlanmdsp.mbn ] && ln -sf /vendor/firmware/wlanmdsp.mbn /lib/firmware/wlanmdsp.mbn 2>/dev/null || true
+    ln -sfn /vendor/firmware_mnt /firmware 2>/dev/null || true
+
+    # Safety: never allow DSP/modem crash to reboot the whole server
+    for s in /sys/bus/msm_subsys/devices/subsys*; do
+        [ -e "$s/restart_level" ] && echo related > "$s/restart_level" 2>/dev/null || true
+    done
+
+    # Load IPA firmware ONLY when lagoon_ipa_fws.mdt is present (missing firmware triggers kernel BUG())
+    if [ -e /dev/ipa ]; then
+        if [ -f /lib/firmware/lagoon_ipa_fws.mdt ] || [ -f /vendor/firmware_mnt/image/lagoon_ipa_fws.mdt ]; then
+            echo 1 > /dev/ipa 2>/dev/null || true
+        else
+            ewarn "lagoon_ipa_fws.mdt not found; skipping /dev/ipa load (run extract-vendor-firmware)"
+        fi
+    fi
+
+    # Setup rmtfs UIO and missing by-partlabel symlinks dynamically via sysfs PARTNAME
+    # (never overwrite existing udev symlinks!)
+    [ -e /dev/uio0 ] && [ ! -e /dev/qcom_rmtfs_uio1 ] && ln -sf /dev/uio0 /dev/qcom_rmtfs_uio1
+    mkdir -p /dev/disk/by-partlabel
+    for pname in modemst1 modemst2 fsc fsg; do
+        if [ ! -e "/dev/disk/by-partlabel/$pname" ]; then
+            pdev=$(find_by_partname "$pname" || true)
+            [ -b "${pdev:-}" ] && ln -sf "$pdev" "/dev/disk/by-partlabel/$pname"
+        fi
+    done
+
+    # Start QMI stack BEFORE booting modem/wlan (rmtfs -P -r is strictly read-only)
+    qrtr-cfg 1 2>/dev/null || true
+    start-stop-daemon --start --background --make-pidfile --pidfile /run/qrtr-ns.pid \
+        --exec /usr/bin/qrtr-ns -- -f
+    sleep 1
+    start-stop-daemon --start --background --make-pidfile --pidfile /run/pd-mapper.pid \
+        --exec /usr/bin/pd-mapper
+    start-stop-daemon --start --background --make-pidfile --pidfile /run/tqftpserv.pid \
+        --exec /usr/bin/tqftpserv
+    start-stop-daemon --start --background --make-pidfile --pidfile /run/rmtfs.pid \
+        --exec /usr/bin/rmtfs -- -P -r
+    sleep 1
+
+    # Verify all four QMI daemons stayed alive (catches missing shared libraries like libudev/liblzma)
+    for pair in "qrtr-ns:/run/qrtr-ns.pid" "pd-mapper:/run/pd-mapper.pid" "tqftpserv:/run/tqftpserv.pid" "rmtfs:/run/rmtfs.pid"; do
+        dname="${pair%%:*}"
+        dpid="${pair#*:}"
+        if [ ! -s "$dpid" ] || ! kill -0 "$(cat "$dpid" 2>/dev/null)" 2>/dev/null; then
+            eerror "Qualcomm daemon '$dname' exited immediately (check ldd /usr/bin/$dname)"
+            for cpf in /run/rmtfs.pid /run/tqftpserv.pid /run/pd-mapper.pid /run/qrtr-ns.pid; do
+                start-stop-daemon --stop --pidfile "$cpf" 2>/dev/null || true
+                rm -f "$cpf"
+            done
+            if mountpoint -q /vendor/firmware_mnt/image/wlanmdsp.mbn; then
+                umount /vendor/firmware_mnt/image/wlanmdsp.mbn 2>/dev/null || true
+            fi
+            if mountpoint -q /mnt/vendor/persist; then
+                umount /mnt/vendor/persist 2>/dev/null || true
+            fi
+            if [ -f /run/m23xq-persist.loop ]; then
+                losetup -d "$(cat /run/m23xq-persist.loop)" 2>/dev/null || true
+                rm -f /run/m23xq-persist.loop
+            fi
+            eend 1
+            return 1
+        fi
+    done
+
+    # Boot modem + ADSP + CDSP and hold reference FDs in a single process (no orphan sleep child)
+    start-stop-daemon --start --background --make-pidfile --pidfile /run/m23xq-subsys-hold.pid \
+        --exec /bin/sh -- -c 'exec 3</dev/subsys_modem; exec 4</dev/subsys_adsp; exec 5</dev/subsys_cdsp; exec tail -f /dev/null'
+
+    # Wait for WLFW (Service 69) and send BDF + CAL report so FW sends FW_READY_IND
+    if ! /usr/bin/wlfw-bdf-loader > /var/log/wlfw-bdf-loader.log 2>&1; then
+        ewarn "wlfw-bdf-loader failed (see /var/log/wlfw-bdf-loader.log)"
+    fi
+
+    # Trigger qcacld-3.0 wlan driver initialization
+    if [ -e /sys/kernel/boot_wlan/boot_wlan ]; then
+        echo 1 > /sys/kernel/boot_wlan/boot_wlan 2>/dev/null || true
+    fi
+    for i in $(seq 1 30); do
+        ip link show wlan0 >/dev/null 2>&1 && break
+        sleep 0.5
+    done
+    ip link set wlan0 up 2>/dev/null || true
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping m23xq Qualcomm Wi-Fi stack"
+    for pidf in /run/rmtfs.pid /run/tqftpserv.pid /run/pd-mapper.pid /run/qrtr-ns.pid /run/m23xq-subsys-hold.pid; do
+        start-stop-daemon --stop --pidfile "$pidf" 2>/dev/null || true
+        rm -f "$pidf"
+    done
+    if mountpoint -q /vendor/firmware_mnt/image/wlanmdsp.mbn; then
+        umount /vendor/firmware_mnt/image/wlanmdsp.mbn 2>/dev/null || true
+    fi
+    if mountpoint -q /mnt/vendor/persist; then
+        umount /mnt/vendor/persist 2>/dev/null || true
+    fi
+    if [ -f /run/m23xq-persist.loop ]; then
+        losetup -d "$(cat /run/m23xq-persist.loop)" 2>/dev/null || true
+        rm -f /run/m23xq-persist.loop
+    fi
+    eend 0
+}

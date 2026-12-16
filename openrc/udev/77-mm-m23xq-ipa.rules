@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+ACTION!="add|change|move|bind", GOTO="mm_m23xq_end"
+SUBSYSTEM=="net", KERNEL=="rmnet_ipa*|rmnet_data*", ENV{ID_MM_QCOM_SOC}="1", ENV{ID_MM_PHYSDEV_UID}="qcom-soc", ENV{ID_MM_CANDIDATE}="1", ENV{ID_MM_DEVICE_PROCESS}="1"
+LABEL="mm_m23xq_end"

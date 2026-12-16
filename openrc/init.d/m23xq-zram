@@ -1,0 +1,33 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+name="m23xq-zram"
+description="Configure 2 GiB LZ4 ZRAM compressed swap"
+
+depend() {
+    after localmount
+}
+
+start() {
+    ebegin "Enabling 2 GiB LZ4 ZRAM swap"
+    if grep -q "/dev/zram0" /proc/swaps 2>/dev/null; then
+        eend 0
+        return 0
+    fi
+    [ -b /dev/zram0 ] || { eerror "/dev/zram0 not found"; eend 1; return 1; }
+    echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+    if grep -q lz4 /sys/block/zram0/comp_algorithm 2>/dev/null; then
+        echo lz4 > /sys/block/zram0/comp_algorithm
+    fi
+    echo 2147483648 > /sys/block/zram0/disksize
+    mkswap /dev/zram0 >/dev/null || { eend 1; return 1; }
+    swapon -p 100 /dev/zram0 || { eend 1; return 1; }
+    sysctl -q -w vm.swappiness=100 vm.page-cluster=0 2>/dev/null || true
+    eend 0
+}
+
+stop() {
+    ebegin "Disabling ZRAM swap"
+    swapoff /dev/zram0 2>/dev/null || true
+    echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+    eend 0
+}

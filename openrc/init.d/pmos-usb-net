@@ -1,0 +1,37 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+description="m23xq USB gadget network (172.16.42.1 + unudhcpd)"
+
+depend() {
+    need localmount
+    before sshd
+}
+
+start() {
+    ebegin "Configuring USB gadget network"
+    IFACE=$(cat /sys/kernel/config/usb_gadget/g1/functions/*/ifname 2>/dev/null | head -n 1 || true)
+    if [ -z "$IFACE" ] || ! ip link show "$IFACE" >/dev/null 2>&1; then
+        IFACE=""
+        for n in ncm0 usb0 rndis0; do
+            if ip link show "$n" >/dev/null 2>&1; then
+                IFACE="$n"
+                break
+            fi
+        done
+    fi
+    if [ -n "$IFACE" ]; then
+        ip addr replace 172.16.42.1/24 dev "$IFACE"
+        ip link set "$IFACE" up
+        if [ -x /usr/bin/unudhcpd ]; then
+            start-stop-daemon --start --background --make-pidfile --pidfile /run/unudhcpd.pid \
+                --exec /usr/bin/unudhcpd -- -i "$IFACE" -s 172.16.42.1 -c 172.16.42.2
+        fi
+    fi
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping unudhcpd"
+    start-stop-daemon --stop --pidfile /run/unudhcpd.pid 2>/dev/null || true
+    eend 0
+}

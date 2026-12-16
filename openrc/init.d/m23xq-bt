@@ -1,0 +1,34 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+description="SM-M236L WCN3991 Bluetooth HCI UART bring-up"
+
+depend() {
+    need localmount m23xq-wifi
+    before bluetooth
+}
+
+start() {
+    ebegin "Starting WCN3991 Bluetooth HCI"
+    start-stop-daemon --start --background --make-pidfile --pidfile /run/wcn3991-bt.pid \
+        --stdout /var/log/wcn3991-bt.log --stderr /var/log/wcn3991-bt.log \
+        --exec /usr/bin/wcn3991-bt-attach
+    for i in $(seq 1 20); do
+        [ -d /sys/class/bluetooth/hci0 ] && break
+        sleep 0.5
+    done
+    if [ ! -d /sys/class/bluetooth/hci0 ]; then
+        eerror "hci0 did not appear (see /var/log/wcn3991-bt.log)"
+        start-stop-daemon --stop --pidfile /run/wcn3991-bt.pid 2>/dev/null || true
+        rm -f /run/wcn3991-bt.pid
+        eend 1
+        return 1
+    fi
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping WCN3991 Bluetooth HCI"
+    start-stop-daemon --stop --pidfile /run/wcn3991-bt.pid 2>/dev/null || true
+    rm -f /run/wcn3991-bt.pid
+    eend 0
+}

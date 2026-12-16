@@ -1,0 +1,49 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+description="Auto-connect wlan0 via wpa_supplicant + dhcpcd and sync NTP clock"
+
+depend() {
+    need m23xq-wifi
+    after m23xq-wifi
+    provide net
+}
+
+start() {
+    ebegin "Connecting wlan0 and syncing NTP clock"
+    if [ -f /etc/wpa_supplicant/wpa_supplicant.conf ] && ip link show wlan0 >/dev/null 2>&1; then
+        ip link set wlan0 up 2>/dev/null || true
+        start-stop-daemon --start --background --make-pidfile --pidfile /run/wpa_supplicant-wlan0.pid \
+            --exec /sbin/wpa_supplicant -- -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf -D nl80211
+        (
+            trap 'rm -f /run/m23xq-wifi-connect.pid' EXIT
+            for i in $(seq 1 30); do
+                iw dev wlan0 link 2>/dev/null | grep -q "Connected to" && break
+                sleep 0.5
+            done
+            dhcpcd -4 -L -b wlan0 >/dev/null 2>&1 || true
+            for i in $(seq 1 30); do
+                ip -4 addr show wlan0 | grep -q "inet " && break
+                sleep 0.5
+            done
+            ntpd -n -q -p pool.ntp.org >/dev/null 2>&1 || ntpd -n -q -p time.google.com >/dev/null 2>&1 || true
+            start-stop-daemon --start --background --make-pidfile --pidfile /run/m23xq-ntpd.pid \
+                --exec /usr/sbin/ntpd -- -n -p pool.ntp.org >/dev/null 2>&1 || true
+        ) >/dev/null 2>&1 &
+        echo $! > /run/m23xq-wifi-connect.pid
+    fi
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping wlan0 connection"
+    if [ -f /run/m23xq-wifi-connect.pid ]; then
+        kill "$(cat /run/m23xq-wifi-connect.pid 2>/dev/null)" 2>/dev/null || true
+        rm -f /run/m23xq-wifi-connect.pid
+    fi
+    for pidf in /run/m23xq-ntpd.pid /run/wpa_supplicant-wlan0.pid; do
+        start-stop-daemon --stop --pidfile "$pidf" 2>/dev/null || true
+        rm -f "$pidf"
+    done
+    dhcpcd -x wlan0 2>/dev/null || true
+    eend 0
+}

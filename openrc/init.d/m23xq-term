@@ -1,0 +1,10 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+name="m23xq-term"
+description="Galaxy Buddy2 / M23 5G Native DRM/KMS Touch Terminal"
+supervisor=supervise-daemon
+command="/usr/local/bin/m23xq-term"
+
+depend() {
+    after m23xq-wifi-connect
+}
