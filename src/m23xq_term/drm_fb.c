@@ -110,12 +110,27 @@ void layout_compute(layout_t *l, int fb_w, int fb_h) {
     l->term_rows = rows;
 }
 
-void drm_flush(fb_state_t *fb) {
+void drm_flush_band(fb_state_t *fb, int y0, int y1) {
     if (fb->drm_fd < 0 || !fb->fb_id || !fb->screen_on) return;
+    if (fb->fb && fb->back && fb->back != fb->fb) {
+        if (y0 < 0) y0 = 0;
+        if (y1 > (int)fb->height) y1 = (int)fb->height;
+        if (y1 > y0) {
+            size_t off = (size_t)y0 * (size_t)fb->pitch;
+            size_t len = (size_t)(y1 - y0) * (size_t)fb->pitch;
+            if (off + len <= (size_t)fb->fb_size) {
+                memcpy((uint8_t *)fb->fb + off, (const uint8_t *)fb->back + off, len);
+            }
+        }
+    }
     struct drm_mode_fb_dirty_cmd dirty;
     memset(&dirty, 0, sizeof(dirty));
     dirty.fb_id = fb->fb_id;
     ioctl(fb->drm_fd, DRM_IOCTL_MODE_DIRTYFB, &dirty);
+}
+
+void drm_flush(fb_state_t *fb) {
+    drm_flush_band(fb, 0, (int)fb->height);
 }
 
 int drm_set_power(fb_state_t *fb, int on) {
@@ -262,6 +277,13 @@ int drm_init(fb_state_t *fb) {
     fb->handle  = creq.handle;
     fb->pitch   = creq.pitch;
     fb->fb_size = creq.size;
+    if ((uint64_t)fb->pitch < (uint64_t)fb->width * 4U || (fb->pitch & 3U) != 0 ||
+        fb->fb_size == 0 || fb->fb_size < (uint64_t)fb->pitch * fb->height) {
+        fprintf(stderr, "Invalid DRM dumb buffer geometry (pitch=%u size=%llu for %ux%u)\n",
+                fb->pitch, (unsigned long long)fb->fb_size, fb->width, fb->height);
+        drm_cleanup(fb);
+        return -1;
+    }
 
     struct drm_mode_fb_cmd fbcmd;
     memset(&fbcmd, 0, sizeof(fbcmd));
@@ -295,13 +317,27 @@ int drm_init(fb_state_t *fb) {
         return -1;
     }
     memset(fb->fb, 0, fb->fb_size);
-    return drm_set_power(fb, 1);
+    fb->back = calloc(1, (size_t)fb->fb_size);
+    if (!fb->back) {
+        perror("calloc shadow backbuffer");
+        drm_cleanup(fb);
+        return -1;
+    }
+    if (drm_set_power(fb, 1) != 0) {
+        drm_cleanup(fb);
+        return -1;
+    }
+    return 0;
 }
 
 void drm_cleanup(fb_state_t *fb) {
     if (fb->drm_fd >= 0 && fb->screen_on) {
         drm_set_power(fb, 0);
     }
+    if (fb->back && fb->back != fb->fb) {
+        free(fb->back);
+    }
+    fb->back = NULL;
     if (fb->fb) {
         if (fb->fb_owned_malloc) {
             free(fb->fb);
@@ -333,7 +369,7 @@ void unifont_init(fb_state_t *fb, const char *path) {
     fb->uni_glyphs = NULL;
     if (!path || !path[0]) return;
 
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return;
 
     struct stat st;
@@ -367,24 +403,61 @@ void unifont_cleanup(fb_state_t *fb) {
     }
 }
 
+int cp_cell_width(uint32_t cp) {
+    /* Zero-width combining marks, format controls, Hangul medial/trailing Jamo, VS */
+    if (cp == 0 || cp == 0x00AD) return 0;
+    if (cp >= 0x0300 && cp <= 0x036F) return 0;
+    if (cp >= 0x0483 && cp <= 0x0489) return 0;
+    if (cp >= 0x0591 && cp <= 0x05BD) return 0;
+    if (cp >= 0x0610 && cp <= 0x061A) return 0;
+    if (cp >= 0x064B && cp <= 0x065F) return 0;
+    if (cp >= 0x1160 && cp <= 0x11FF) return 0;
+    if (cp >= 0x1AB0 && cp <= 0x1AFF) return 0;
+    if (cp >= 0x1DC0 && cp <= 0x1DFF) return 0;
+    if (cp >= 0x200B && cp <= 0x200F) return 0;
+    if (cp >= 0x202A && cp <= 0x202E) return 0;
+    if (cp >= 0x2060 && cp <= 0x206F) return 0;
+    if (cp >= 0x20D0 && cp <= 0x20FF) return 0;
+    if (cp >= 0xD7B0 && cp <= 0xD7FF) return 0;
+    if (cp >= 0xFE00 && cp <= 0xFE0F) return 0;
+    if (cp >= 0xFE20 && cp <= 0xFE2F) return 0;
+    if (cp == 0xFEFF) return 0;
+    if (cp >= 0xE0100 && cp <= 0xE01EF) return 0;
+
+    /* Wide: CJK, Hangul Choseong & Syllables, Fullwidth, Emoji presentations */
+    if (cp >= 0x1100 && cp <= 0x115F) return 2;
+    if (cp == 0x231A || cp == 0x231B || (cp >= 0x23E9 && cp <= 0x23EC) || cp == 0x23F0 || cp == 0x23F3) return 2;
+    if (cp == 0x25FD || cp == 0x25FE || cp == 0x2614 || cp == 0x2615) return 2;
+    if ((cp >= 0x2648 && cp <= 0x2653) || cp == 0x267F || cp == 0x2693 || cp == 0x26A1) return 2;
+    if (cp == 0x26AA || cp == 0x26AB || cp == 0x26BD || cp == 0x26BE || cp == 0x26C4 || cp == 0x26C5) return 2;
+    if (cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA || cp == 0x26F2 || cp == 0x26F3 || cp == 0x26F5 || cp == 0x26FA || cp == 0x26FD) return 2;
+    if (cp == 0x2705 || cp == 0x270A || cp == 0x270B || cp == 0x2728 || cp == 0x274C || cp == 0x274E) return 2;
+    if ((cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27B0 || cp == 0x27BF) return 2;
+    if (cp == 0x2B1B || cp == 0x2B1C || cp == 0x2B50 || cp == 0x2B55) return 2;
+    if (cp >= 0x2E80 && cp <= 0x303E) return 2;
+    if (cp >= 0x3041 && cp <= 0x33FF) return 2;
+    if (cp >= 0x3400 && cp <= 0x4DBF) return 2;
+    if (cp >= 0x4E00 && cp <= 0xA4CF) return 2;
+    if (cp >= 0xA960 && cp <= 0xA97C) return 2;
+    if (cp >= 0xAC00 && cp <= 0xD7A3) return 2;
+    if (cp >= 0xF900 && cp <= 0xFAFF) return 2;
+    if (cp >= 0xFE10 && cp <= 0xFE19) return 2;
+    if (cp >= 0xFE30 && cp <= 0xFE6F) return 2;
+    if (cp >= 0xFF00 && cp <= 0xFF60) return 2;
+    if (cp >= 0xFFE0 && cp <= 0xFFE6) return 2;
+    if (cp >= 0x1F000 && cp <= 0x1FAFF) return 2;
+    if (cp >= 0x20000 && cp <= 0x3FFFD) return 2;
+    return 1;
+}
+
 int is_wide_cp(uint32_t cp) {
-    if (cp >= 0x1100 && cp <= 0x115F) return 1;
-    if (cp >= 0x2E80 && cp <= 0x303E) return 1;
-    if (cp >= 0x3041 && cp <= 0x33FF) return 1;
-    if (cp >= 0x3400 && cp <= 0x4DBF) return 1;
-    if (cp >= 0x4E00 && cp <= 0x9FFF) return 1;
-    if (cp >= 0xA960 && cp <= 0xA97C) return 1;
-    if (cp >= 0xAC00 && cp <= 0xD7A3) return 1;
-    if (cp >= 0xF900 && cp <= 0xFAFF) return 1;
-    if (cp >= 0xFE10 && cp <= 0xFE6F) return 1;
-    if (cp >= 0xFF00 && cp <= 0xFF60) return 1;
-    if (cp >= 0xFFE0 && cp <= 0xFFE6) return 1;
-    return 0;
+    return cp_cell_width(cp) == 2;
 }
 
 uint32_t utf8_decode_one(const unsigned char **pp) {
     const unsigned char *p = *pp;
     unsigned char b0 = p[0];
+    if (b0 == 0) return 0;
     if (b0 < 0x80) {
         *pp = p + 1;
         return b0;
@@ -440,21 +513,24 @@ int utf8_display_cols(const char *s) {
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
         uint32_t cp = utf8_decode_one(&p);
-        cols += is_wide_cp(cp) ? 2 : 1;
+        cols += cp_cell_width(cp);
     }
     return cols;
 }
 
 void fill_rect(fb_state_t *fb, int x, int y, int w, int h, uint32_t col) {
-    if (!fb->fb) return;
+    uint32_t *target = fb->back ? fb->back : fb->fb;
+    if (!target || w <= 0 || h <= 0) return;
+    if (x >= (int)fb->width || y >= (int)fb->height) return;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
-    if (x + w > (int)fb->width) w = (int)fb->width - x;
-    if (y + h > (int)fb->height) h = (int)fb->height - y;
+    if (w <= 0 || h <= 0) return;
+    if (w > (int)fb->width - x) w = (int)fb->width - x;
+    if (h > (int)fb->height - y) h = (int)fb->height - y;
     if (w <= 0 || h <= 0) return;
     size_t stride = fb->pitch / 4;
     for (int row = y; row < y + h; row++) {
-        uint32_t *dst = fb->fb + (size_t)row * stride + (size_t)x;
+        uint32_t *dst = target + (size_t)row * stride + (size_t)x;
         for (int i = 0; i < w; i++) dst[i] = col;
     }
 }
@@ -549,7 +625,8 @@ void draw_str_utf8(fb_state_t *fb, int x, int y, const char *s, int scale,
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
         uint32_t cp = utf8_decode_one(&p);
-        int w = is_wide_cp(cp) ? 2 : 1;
+        int w = cp_cell_width(cp);
+        if (w == 0) continue;
         draw_glyph(fb, cx, y, cp, scale, fg, bg, opaque, w);
         cx += 8 * scale * w;
     }

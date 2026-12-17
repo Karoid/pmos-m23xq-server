@@ -29,7 +29,7 @@ Tested live on **Samsung Galaxy Buddy2 (`SM-M236L`, 4 GiB RAM / 128 GiB UFS)** r
 | **Bluetooth 5.0** | Working | WCN3991 UART HCI (`wcn3991-bt-attach`) + BlueZ (`hci0`) + restored upstream Linux 4.19.325 `net/bluetooth/hci_sock.c` |
 | **Internal Audio (Speaker & Mic)** | Working | `PROJECT_NAME=m23xq` (`tfa98xx` speaker amp + `wcd938x` codec + ADSP), ALSA playback & capture verified |
 | **Camera (5 Sensors, HW ISP)** | Working (**0 MiB idle RAM**) | On-demand Bionic Camera HAL3 + Gralloc1 bridge (`camx-bridge` + `libcamx_shim.so`, Apache-2.0) running in an ephemeral read-only `super`/`dsp` chroot (filesystem view, not a security sandbox): **1920×1080 HW-ISP JPEG capture** AND **live V4L2 webcam streaming** via `v4l2loopback` (`/dev/video20`) |
-| **On-Screen Terminal & Touch Input** | Working (~344 KB VmRSS + 10.4 MiB DRM FB) | Native DRM/KMS 1080×2408 terminal (`m23xq-term`) with notch/corner-safe status bar (internet, IP, clock, battery, `[OFF]`), Korean 2-Bulsik (`한/영`) + English + symbol touch keyboard, UTF-8/TrueColor TUI support (tested with Claude Code), Power-key sleep/wake, Volume brightness, and USB/BT keyboard support (zero Mesa/Wayland/X11). Defaults to `/bin/login`; opt-in non-root auto-login available via `/etc/conf.d/m23xq-term`. |
+| **On-Screen Terminal & Touch Input** | Working (~11 MiB VmRSS incl. shadow FB + 10.4 MiB DRM FB) | Native DRM/KMS 1080×2408 terminal (`m23xq-term`) with notch/corner-safe status bar (LAN/NET status, IP, clock, battery, `[OFF]`), flicker-free shadow backbuffer + partial dirty-key redraw, Korean 2-Bulsik (`한/영`) + English + symbol touch keyboard, UTF-8/TrueColor TUI support (DECCKM, BCE, tested with Claude Code), Power-key sleep/wake, Volume brightness, and USB/BT keyboard support (zero Mesa/Wayland/X11). Defaults to `/bin/login`; opt-in non-root auto-login available via `/etc/conf.d/m23xq-term`. |
 
 ---
 
@@ -168,6 +168,8 @@ Tested live on **Samsung Galaxy Buddy2 (`SM-M236L`, 4 GiB RAM / 128 GiB UFS)** r
      out/arm64-stage/wlfw-bdf-loader out/arm64-stage/wcn3991-bt-attach \
      out/arm64-stage/m23xq-term out/arm64-stage/camx-bridge out/arm64-stage/libcamx_shim.so \
      user@172.16.42.1:~/m23xq-deploy/
+   # Optional (for Hangul/Unicode glyphs in m23xq-term; generate via scripts/build-unifont-table.py):
+   [ -f out/arm64-stage/unifont_bmp.bin ] && scp -i ssh_key out/arm64-stage/unifont_bmp.bin user@172.16.42.1:~/m23xq-deploy/
    ```
    *(Where `out/arm64-stage/` holds the compiled `usr/` tree from the Alpine arm64 build container plus `wlfw-bdf-loader`, `wcn3991-bt-attach`, `m23xq-term`, `camx-bridge`, and `libcamx_shim.so` — see [`AGENTS.md`](./AGENTS.md#4-subsystem-bring-up-playbook--pitfalls).)*
 3. **Install Qualcomm daemons, standalone helpers, & extract firmware strictly read-only on your device** (run inside an interactive SSH session so password-protected `sudo` has a TTY; EFS uses `blockdev --setro` + read-only loop + `ro,noload`):
@@ -178,7 +180,8 @@ Tested live on **Samsung Galaxy Buddy2 (`SM-M236L`, 4 GiB RAM / 128 GiB UFS)** r
    sudo install -Dm755 -o 0 -g 0 wlfw-bdf-loader /usr/bin/wlfw-bdf-loader
    sudo install -Dm755 -o 0 -g 0 wcn3991-bt-attach /usr/bin/wcn3991-bt-attach
    sudo install -Dm755 -o 0 -g 0 m23xq-term /usr/local/bin/m23xq-term
-   sudo install -Dm644 -o 0 -g 0 openrc/conf.d/m23xq-term /etc/conf.d/m23xq-term
+   sudo install -Dm755 -o 0 -g 0 openrc/init.d/m23xq-term /etc/init.d/m23xq-term
+   [ -f /etc/conf.d/m23xq-term ] || sudo install -Dm644 -o 0 -g 0 openrc/conf.d/m23xq-term /etc/conf.d/m23xq-term
    # Optional: install GNU Unifont BMP table for Hangul/Unicode glyphs (generated via scripts/build-unifont-table.py)
    [ -f unifont_bmp.bin ] && sudo install -Dm644 -o 0 -g 0 unifont_bmp.bin /usr/share/m23xq-term/unifont_bmp.bin
    sudo install -Dm755 -o 0 -g 0 camx-bridge /usr/bin/camx-bridge
@@ -274,11 +277,12 @@ sudo m23xq-lte sms-list
 sudo m23xq-lte sms-send <RECIPIENT_NUMBER> "Hello from m23xq"
 
 # On-screen terminal (m23xq-term)
-# - Notch/corner-safe top status bar: internet status (NET/OFF), Wi-Fi IP, clock, battery %, [OFF] sleep
+# - Notch/corner-safe top status bar: network status (LAN/OFF by default; NET/OFF with M23XQ_INET_PROBE=1), Wi-Fi IP, clock, battery %, [OFF] sleep
 # - Power button / top-right [OFF]: toggle LCD + touch sleep while keeping shell alive
 # - Volume Up / Down: adjust backlight brightness
 # - Korean 2-Bulsik / English toggle: touch '한/영' key, or USB/BT keyboard Right Alt / Hangul / Shift+Space
-# - Optional auto-login & offline probe settings: edit /etc/conf.d/m23xq-term (see AGENTS.md Section 4.5)
+# - Full ASCII symbols: tap '123' (and 'SHF' inside '123' for ` { } ? < > ~)
+# - Optional auto-login & internet probe settings: edit /etc/conf.d/m23xq-term (see AGENTS.md Section 4.5)
 ```
 
 ---

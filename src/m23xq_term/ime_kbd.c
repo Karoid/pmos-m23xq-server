@@ -248,38 +248,48 @@ static void ime_feed_char(kbd_state_t *kbd, int pty_fd, char ch) {
 
 /* ===== Layout-Derived Touch On-Screen Keyboard ===== */
 static void add_key(kbd_state_t *kbd, int x, int y, int w, int h, int kind,
-                    const char *label, const char *sym_label,
+                    const char *label, const char *sym_label, const char *sym_shift_label,
                     const char *kor_label, const char *kor_shift_label,
-                    char ch, char shift_ch, char sym_ch) {
+                    char ch, char shift_ch, char sym_ch, char sym_shift_ch) {
     if (kbd->num_keys >= 64) return;
     vkey_t *k = &kbd->keys[kbd->num_keys++];
     k->x = x; k->y = y; k->w = w; k->h = h;
     k->kind = kind;
     k->label = label;
     k->sym_label = sym_label ? sym_label : label;
+    k->sym_shift_label = sym_shift_label ? sym_shift_label : k->sym_label;
     k->kor_label = kor_label ? kor_label : label;
     k->kor_shift_label = kor_shift_label ? kor_shift_label : k->kor_label;
-    k->ch = ch; k->shift_ch = shift_ch; k->sym_ch = sym_ch;
+    k->ch = ch; k->shift_ch = shift_ch;
+    k->sym_ch = sym_ch; k->sym_shift_ch = sym_shift_ch ? sym_shift_ch : sym_ch;
 }
 
 void kbd_init_layout(kbd_state_t *kbd, const layout_t *l) {
     kbd->num_keys = 0;
     kbd->pressed_key = -1;
+    kbd->prev_pressed_key = -1;
+    kbd->prev_layer_mask = -1;
+    kbd->full_redraw = 1;
     kbd->dirty = 1;
     ime_commit(kbd);
 
     int fw = l->fb_w;
     int pad = (fw >= 900) ? 8 : 4;
-    int gap = (fw >= 900) ? 14 : 8;
-    int avail_h = (l->fb_h - l->kbd_bottom_pad) - (l->kbd_y0 + 12);
-    if (avail_h < 200) avail_h = 200;
+    int top_pad = (l->fb_h >= 1200) ? 12 : 4;
+    int avail_h = (l->fb_h - l->kbd_bottom_pad) - (l->kbd_y0 + top_pad);
+    if (avail_h < 100) avail_h = 100;
+    int gap = (avail_h >= 600) ? 14 : ((avail_h >= 300) ? 8 : 3);
+    int usable_h = avail_h - 4 * gap;
+    if (usable_h < 80) usable_h = 80;
 
-    int h0 = (avail_h * 136) / 1000;          /* ~110 on 1080x2408 */
-    int h_mid = (avail_h * 193) / 1000;       /* ~156 on 1080x2408 */
-    int h4 = avail_h - h0 - 3 * h_mid - 4 * gap;
-    if (h4 < h_mid) h4 = h_mid;
+    int h0    = (usable_h * 145) / 1000;
+    int h_mid = (usable_h * 207) / 1000;
+    int h4    = usable_h - h0 - 3 * h_mid;
+    if (h0 < 14) h0 = 14;
+    if (h_mid < 16) h_mid = 16;
+    if (h4 < 16) h4 = 16;
 
-    int y0 = l->kbd_y0 + 12;
+    int y0 = l->kbd_y0 + top_pad;
     int y1 = y0 + h0 + gap;
     int y2 = y1 + h_mid + gap;
     int y3 = y2 + h_mid + gap;
@@ -289,11 +299,13 @@ void kbd_init_layout(kbd_state_t *kbd, const layout_t *l) {
     static const int r0_knd[9] = {K_ESC, K_TAB, K_CTRL, K_CHAR, K_CHAR, K_UP, K_DOWN, K_LEFT, K_RIGHT};
     static const char r0_ch[9] = {0, 0, 0, '/', '-', 0, 0, 0, 0};
     static const char r0_sy[9] = {0, 0, 0, '\\', '_', 0, 0, 0, 0};
+    static const char r0_ss[9] = {0, 0, 0, '?', '~', 0, 0, 0, 0};
     int w0 = (fw - pad * 10) / 9;
     for (int i = 0; i < 9; i++) {
-        const char *sl = (i == 3) ? "\\" : (i == 4 ? "_" : r0_lbl[i]);
+        const char *sl  = (i == 3) ? "\\" : (i == 4 ? "_" : r0_lbl[i]);
+        const char *ssl = (i == 3) ? "?"  : (i == 4 ? "~" : sl);
         add_key(kbd, pad + i * (w0 + pad), y0, w0, h0, r0_knd[i],
-                r0_lbl[i], sl, r0_lbl[i], sl, r0_ch[i], r0_sy[i], r0_sy[i]);
+                r0_lbl[i], sl, ssl, r0_lbl[i], sl, r0_ch[i], r0_sy[i], r0_sy[i], r0_ss[i]);
     }
 
     static const char *r1 = "qwertyuiop";
@@ -306,7 +318,8 @@ void kbd_init_layout(kbd_state_t *kbd, const layout_t *l) {
         r1l[i][0] = r1[i]; r1l[i][1] = 0;
         r1sl[i][0] = r1s[i]; r1sl[i][1] = 0;
         add_key(kbd, pad + i * (w1 + pad), y1, w1, h_mid, K_CHAR,
-                r1l[i], r1sl[i], r1k[i], r1ks[i], r1[i], (char)(r1[i] - 32), r1s[i]);
+                r1l[i], r1sl[i], r1sl[i], r1k[i], r1ks[i],
+                r1[i], (char)(r1[i] - 32), r1s[i], r1s[i]);
     }
 
     static const char *r2 = "asdfghjkl";
@@ -318,27 +331,31 @@ void kbd_init_layout(kbd_state_t *kbd, const layout_t *l) {
         r2l[i][0] = r2[i]; r2l[i][1] = 0;
         r2sl[i][0] = r2s[i]; r2sl[i][1] = 0;
         add_key(kbd, pad + i * (w2 + pad), y2, w2, h_mid, K_CHAR,
-                r2l[i], r2sl[i], r2k[i], r2k[i], r2[i], (char)(r2[i] - 32), r2s[i]);
+                r2l[i], r2sl[i], r2sl[i], r2k[i], r2k[i],
+                r2[i], (char)(r2[i] - 32), r2s[i], r2s[i]);
     }
 
     static const char *r3 = "zxcvbnm";
     static const char *r3s = ")_+=[];";
+    static const char *r3ss = "`{}?<>~";
     static const char *r3k[7] = {"ㅋ","ㅌ","ㅊ","ㅍ","ㅠ","ㅜ","ㅡ"};
-    static char r3l[7][2], r3sl[7][2];
+    static char r3l[7][2], r3sl[7][2], r3ssl[7][2];
     int sw = (fw * 126) / 1000;
     int bw = (fw * 137) / 1000;
     int w3 = (fw - sw - bw - pad * 10) / 7;
     int x = pad;
-    add_key(kbd, x, y3, sw, h_mid, K_SHIFT, "SHF", "SHF", "SHF", "SHF", 0, 0, 0);
+    add_key(kbd, x, y3, sw, h_mid, K_SHIFT, "SHF", "SHF", "SHF", "SHF", "SHF", 0, 0, 0, 0);
     x += sw + pad;
     for (int i = 0; i < 7; i++) {
         r3l[i][0] = r3[i]; r3l[i][1] = 0;
         r3sl[i][0] = r3s[i]; r3sl[i][1] = 0;
+        r3ssl[i][0] = r3ss[i]; r3ssl[i][1] = 0;
         add_key(kbd, x, y3, w3, h_mid, K_CHAR,
-                r3l[i], r3sl[i], r3k[i], r3k[i], r3[i], (char)(r3[i] - 32), r3s[i]);
+                r3l[i], r3sl[i], r3ssl[i], r3k[i], r3k[i],
+                r3[i], (char)(r3[i] - 32), r3s[i], r3ss[i]);
         x += w3 + pad;
     }
-    add_key(kbd, x, y3, fw - x - pad, h_mid, K_BS, "BS", "BS", "BS", "BS", 0, 0, 0);
+    add_key(kbd, x, y3, fw - x - pad, h_mid, K_BS, "BS", "BS", "BS", "BS", "BS", 0, 0, 0, 0);
 
     /* Bottom row: [123] [한/영] [,] [SPACE] [.] [:] [ENTER] */
     int bw_sym   = (fw * 109) / 1000;
@@ -349,66 +366,98 @@ void kbd_init_layout(kbd_state_t *kbd, const layout_t *l) {
     if (bw_space < 40) bw_space = 40;
 
     int bx = pad;
-    add_key(kbd, bx, y4, bw_sym, h4, K_SYM, "123", "ABC", "123", "123", 0, 0, 0);
+    add_key(kbd, bx, y4, bw_sym, h4, K_SYM, "123", "ABC", "ABC", "123", "123", 0, 0, 0, 0);
     bx += bw_sym + pad;
-    add_key(kbd, bx, y4, bw_kor, h4, K_KOR, "한/영", "한/영", "한글", "한글", 0, 0, 0);
+    add_key(kbd, bx, y4, bw_kor, h4, K_KOR, "한/영", "한/영", "한/영", "한글", "한글", 0, 0, 0, 0);
     bx += bw_kor + pad;
-    add_key(kbd, bx, y4, bw_punc, h4, K_CHAR, ",", "'", ",", "<", ',', '<', '\'');
+    add_key(kbd, bx, y4, bw_punc, h4, K_CHAR, ",", "'", "`", ",", "<", ',', '<', '\'', '`');
     bx += bw_punc + pad;
-    add_key(kbd, bx, y4, bw_space, h4, K_CHAR, "SPACE", "SPACE", "간격", "간격", ' ', ' ', ' ');
+    add_key(kbd, bx, y4, bw_space, h4, K_CHAR, "SPACE", "SPACE", "SPACE", "간격", "간격", ' ', ' ', ' ', ' ');
     bx += bw_space + pad;
-    add_key(kbd, bx, y4, bw_punc, h4, K_CHAR, ".", "\"", ".", ">", '.', '>', '"');
+    add_key(kbd, bx, y4, bw_punc, h4, K_CHAR, ".", "\"", "?", ".", ">", '.', '>', '"', '?');
     bx += bw_punc + pad;
-    add_key(kbd, bx, y4, bw_punc, h4, K_CHAR, ":", "|", ":", "~", ':', '~', '|');
+    add_key(kbd, bx, y4, bw_punc, h4, K_CHAR, ":", "|", "~", ":", "~", ':', '~', '|', '~');
     bx += bw_punc + pad;
-    add_key(kbd, bx, y4, fw - bx - pad, h4, K_ENTER, "ENTER", "ENTER", "ENTER", "ENTER", 0, 0, 0);
+    add_key(kbd, bx, y4, fw - bx - pad, h4, K_ENTER, "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", 0, 0, 0, 0);
 }
 
-void kbd_render(fb_state_t *fb, const layout_t *l, kbd_state_t *kbd) {
-    fill_rect(fb, 0, l->kbd_y0, l->fb_w, l->fb_h - l->kbd_y0, 0xFF141820U);
-    fill_rect(fb, 0, l->kbd_y0, l->fb_w, 3, COL_BAR_DIV);
+static void kbd_render_one_key(fb_state_t *fb, const layout_t *l,
+                               const kbd_state_t *kbd, int idx) {
+    if (idx < 0 || idx >= kbd->num_keys) return;
     int base_sc = (l->fb_w >= 800) ? 2 : 1;
+    const vkey_t *k = &kbd->keys[idx];
+    int active = (idx == kbd->pressed_key) ||
+                 (k->kind == K_SHIFT && kbd->shift) ||
+                 (k->kind == K_SYM && kbd->sym) ||
+                 (k->kind == K_KOR && kbd->kor) ||
+                 (k->kind == K_CTRL && kbd->ctrl);
+    uint32_t bg = 0xFF252C38U, bd = 0xFF3F4A5EU, fg = COL_DEF_FG;
+    if (k->kind == K_ENTER) { bg = 0xFF1F4A38U; bd = COL_ACCENT_GREEN; fg = COL_ACCENT_GREEN; }
+    else if (k->kind == K_BS) { bg = 0xFF3D252CU; bd = COL_ACCENT_RED; fg = COL_ACCENT_RED; }
+    else if (k->kind == K_KOR && kbd->kor) { bg = 0xFF1E4C6EU; bd = COL_ACCENT_BLUE; fg = 0xFFFFFFFFU; }
+    else if (k->kind != K_CHAR) { bg = 0xFF1D2430U; }
+    if (active && !(k->kind == K_KOR && kbd->kor)) {
+        bg = 0xFF4C78A8U; bd = 0xFFFFFFFFU; fg = 0xFFFFFFFFU;
+    }
 
-    for (int i = 0; i < kbd->num_keys; i++) {
-        vkey_t *k = &kbd->keys[i];
-        int active = (i == kbd->pressed_key) ||
-                     (k->kind == K_SHIFT && kbd->shift) ||
-                     (k->kind == K_SYM && kbd->sym) ||
-                     (k->kind == K_KOR && kbd->kor) ||
-                     (k->kind == K_CTRL && kbd->ctrl);
-        uint32_t bg = 0xFF252C38U, bd = 0xFF3F4A5EU, fg = COL_DEF_FG;
-        if (k->kind == K_ENTER) { bg = 0xFF1F4A38U; bd = COL_ACCENT_GREEN; fg = COL_ACCENT_GREEN; }
-        else if (k->kind == K_BS) { bg = 0xFF3D252CU; bd = COL_ACCENT_RED; fg = COL_ACCENT_RED; }
-        else if (k->kind == K_KOR && kbd->kor) { bg = 0xFF1E4C6EU; bd = COL_ACCENT_BLUE; fg = 0xFFFFFFFFU; }
-        else if (k->kind != K_CHAR) { bg = 0xFF1D2430U; }
-        if (active && !(k->kind == K_KOR && kbd->kor)) {
-            bg = 0xFF4C78A8U; bd = 0xFFFFFFFFU; fg = 0xFFFFFFFFU;
+    fill_rect(fb, k->x, k->y, k->w, k->h, bg);
+    draw_rect_border(fb, k->x, k->y, k->w, k->h, 2, bd);
+
+    char tmp[16];
+    const char *lbl;
+    if (kbd->sym) lbl = kbd->shift ? k->sym_shift_label : k->sym_label;
+    else if (kbd->kor) lbl = kbd->shift ? k->kor_shift_label : k->kor_label;
+    else {
+        lbl = k->label;
+        if (kbd->shift && k->kind == K_CHAR && k->shift_ch && strlen(lbl) == 1) {
+            tmp[0] = k->shift_ch; tmp[1] = '\0'; lbl = tmp;
         }
+    }
+    int dcols = utf8_display_cols(lbl);
+    int sc = (dcols <= 2 && k->kind == K_CHAR && k->ch != ' ') ? (base_sc + 1) : base_sc;
+    int tw = dcols * 8 * sc;
+    int th = 16 * sc;
+    draw_str_utf8(fb, k->x + (k->w - tw) / 2, k->y + (k->h - th) / 2, lbl, sc, fg, bg, 0);
+}
 
-        fill_rect(fb, k->x, k->y, k->w, k->h, bg);
-        draw_rect_border(fb, k->x, k->y, k->w, k->h, 2, bd);
+void kbd_render(fb_state_t *fb, const layout_t *l, kbd_state_t *kbd, int *dirty_y0, int *dirty_y1) {
+    int layer_mask = (kbd->shift ? 1 : 0) | (kbd->sym ? 2 : 0) |
+                     (kbd->kor ? 4 : 0) | (kbd->ctrl ? 8 : 0);
+    int y0 = l->fb_h, y1 = 0;
 
-        char tmp[16];
-        const char *lbl;
-        if (kbd->sym) lbl = k->sym_label;
-        else if (kbd->kor) lbl = kbd->shift ? k->kor_shift_label : k->kor_label;
-        else {
-            lbl = k->label;
-            if (kbd->shift && k->kind == K_CHAR && k->shift_ch && strlen(lbl) == 1) {
-                tmp[0] = k->shift_ch; tmp[1] = '\0'; lbl = tmp;
+    if (kbd->full_redraw || layer_mask != kbd->prev_layer_mask) {
+        fill_rect(fb, 0, l->kbd_y0, l->fb_w, l->fb_h - l->kbd_y0, 0xFF141820U);
+        fill_rect(fb, 0, l->kbd_y0, l->fb_w, 3, COL_BAR_DIV);
+        for (int i = 0; i < kbd->num_keys; i++) {
+            kbd_render_one_key(fb, l, kbd, i);
+        }
+        y0 = l->kbd_y0;
+        y1 = l->fb_h;
+        kbd->full_redraw = 0;
+    } else if (kbd->pressed_key != kbd->prev_pressed_key) {
+        /* Partial dirty-key redraw: update only the 1-2 changed keys (zero full-kbd wipe) */
+        int changed[2] = { kbd->prev_pressed_key, kbd->pressed_key };
+        for (int c = 0; c < 2; c++) {
+            int idx = changed[c];
+            if (idx >= 0 && idx < kbd->num_keys) {
+                kbd_render_one_key(fb, l, kbd, idx);
+                int ky0 = kbd->keys[idx].y;
+                int ky1 = kbd->keys[idx].y + kbd->keys[idx].h;
+                if (ky0 < y0) y0 = ky0;
+                if (ky1 > y1) y1 = ky1;
             }
         }
-        int dcols = utf8_display_cols(lbl);
-        int sc = (dcols <= 2 && k->kind == K_CHAR && k->ch != ' ') ? (base_sc + 1) : base_sc;
-        int tw = dcols * 8 * sc;
-        int th = 16 * sc;
-        draw_str_utf8(fb, k->x + (k->w - tw) / 2, k->y + (k->h - th) / 2, lbl, sc, fg, bg, 0);
     }
+
+    kbd->prev_pressed_key = kbd->pressed_key;
+    kbd->prev_layer_mask = layer_mask;
     kbd->dirty = 0;
+    if (dirty_y0) *dirty_y0 = y0;
+    if (dirty_y1) *dirty_y1 = y1;
 }
 
 void kbd_handle_touch_tap(kbd_state_t *kbd, fb_state_t *fb, const layout_t *l,
-                          int tx, int ty, int pty_fd) {
+                          int tx, int ty, int pty_fd, int app_cursor) {
     if (ty < l->bar_h + 2 && tx >= l->off_x - 16) {
         ime_commit(kbd);
         drm_set_power(fb, 0);
@@ -430,12 +479,14 @@ void kbd_handle_touch_tap(kbd_state_t *kbd, fb_state_t *fb, const layout_t *l,
                 case K_ENTER: ime_commit(kbd); send_pty(pty_fd, "\r", 1); return;
                 case K_ESC:   ime_commit(kbd); send_pty(pty_fd, "\x1b", 1); return;
                 case K_TAB:   ime_commit(kbd); send_pty(pty_fd, "\t", 1); return;
-                case K_UP:    ime_commit(kbd); send_pty(pty_fd, "\x1b[A", 3); return;
-                case K_DOWN:  ime_commit(kbd); send_pty(pty_fd, "\x1b[B", 3); return;
-                case K_RIGHT: ime_commit(kbd); send_pty(pty_fd, "\x1b[C", 3); return;
-                case K_LEFT:  ime_commit(kbd); send_pty(pty_fd, "\x1b[D", 3); return;
+                case K_UP:    ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOA" : "\x1b[A", 3); return;
+                case K_DOWN:  ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOB" : "\x1b[B", 3); return;
+                case K_RIGHT: ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOC" : "\x1b[C", 3); return;
+                case K_LEFT:  ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOD" : "\x1b[D", 3); return;
                 case K_CHAR: {
-                    char out = kbd->sym ? k->sym_ch : (kbd->shift ? k->shift_ch : k->ch);
+                    char out = kbd->sym
+                        ? (kbd->shift ? k->sym_shift_ch : k->sym_ch)
+                        : (kbd->shift ? k->shift_ch : k->ch);
                     if (kbd->ctrl && out >= 'a' && out <= 'z') {
                         ime_commit(kbd);
                         out = (char)(out - 'a' + 1);
@@ -510,7 +561,7 @@ static char keycode_to_ascii(uint16_t code, int shift) {
 }
 
 void kbd_handle_hw_key(kbd_state_t *kbd, fb_state_t *fb, uint16_t code,
-                       int32_t val, int pty_fd) {
+                       int32_t val, int pty_fd, int app_cursor) {
     if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) { kbd->hw_shift = (val != 0); return; }
     if (code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL)   { kbd->hw_ctrl = (val != 0); return; }
     if (code == KEY_RIGHTALT) {
@@ -562,15 +613,17 @@ void kbd_handle_hw_key(kbd_state_t *kbd, fb_state_t *fb, uint16_t code,
         case KEY_BACKSPACE:
             if (!(kbd->kor && ime_backspace(kbd, pty_fd))) send_pty(pty_fd, "\x7f", 1);
             return;
-        case KEY_TAB:   ime_commit(kbd); send_pty(pty_fd, "\t", 1); return;
-        case KEY_ESC:   ime_commit(kbd); send_pty(pty_fd, "\x1b", 1); return;
-        case KEY_UP:    ime_commit(kbd); send_pty(pty_fd, "\x1b[A", 3); return;
-        case KEY_DOWN:  ime_commit(kbd); send_pty(pty_fd, "\x1b[B", 3); return;
-        case KEY_RIGHT: ime_commit(kbd); send_pty(pty_fd, "\x1b[C", 3); return;
-        case KEY_LEFT:  ime_commit(kbd); send_pty(pty_fd, "\x1b[D", 3); return;
-        case KEY_HOME:  ime_commit(kbd); send_pty(pty_fd, "\x1b[H", 3); return;
-        case KEY_END:   ime_commit(kbd); send_pty(pty_fd, "\x1b[F", 3); return;
-        case KEY_DELETE: ime_commit(kbd); send_pty(pty_fd, "\x1b[3~", 4); return;
+        case KEY_TAB:      ime_commit(kbd); send_pty(pty_fd, "\t", 1); return;
+        case KEY_ESC:      ime_commit(kbd); send_pty(pty_fd, "\x1b", 1); return;
+        case KEY_UP:       ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOA" : "\x1b[A", 3); return;
+        case KEY_DOWN:     ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOB" : "\x1b[B", 3); return;
+        case KEY_RIGHT:    ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOC" : "\x1b[C", 3); return;
+        case KEY_LEFT:     ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOD" : "\x1b[D", 3); return;
+        case KEY_HOME:     ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOH" : "\x1b[H", 3); return;
+        case KEY_END:      ime_commit(kbd); send_pty(pty_fd, app_cursor ? "\x1bOF" : "\x1b[F", 3); return;
+        case KEY_PAGEUP:   ime_commit(kbd); send_pty(pty_fd, "\x1b[5~", 4); return;
+        case KEY_PAGEDOWN: ime_commit(kbd); send_pty(pty_fd, "\x1b[6~", 4); return;
+        case KEY_DELETE:   ime_commit(kbd); send_pty(pty_fd, "\x1b[3~", 4); return;
         default: break;
     }
 
@@ -580,6 +633,10 @@ void kbd_handle_hw_key(kbd_state_t *kbd, fb_state_t *fb, uint16_t code,
             ime_commit(kbd);
             if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
             else if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
+            else if (c == '[') c = 0x1B;
+            else if (c == '\\') c = 0x1C;
+            else if (c == ']') c = 0x1D;
+            else if (c == ' ') c = 0x00;
             send_pty(pty_fd, &c, 1);
         } else if (kbd->kor) {
             ime_feed_char(kbd, pty_fd, c);

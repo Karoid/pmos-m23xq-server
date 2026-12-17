@@ -10,7 +10,7 @@ Binary format (2,162,696 bytes total):
   - Bytes [65544 .. 2162695]:    32-byte glyph slot per BMP codepoint
                                  (8x16 uses first 16 bytes; 16x16 uses all 32 bytes)
 
-Example (using Debian/Ubuntu 'unifont-bin' or upstream GNU Unifont .hex.gz):
+Example (using Debian/Ubuntu 'unifont' package or upstream GNU Unifont .hex.gz):
   python3 scripts/build-unifont-table.py /usr/share/unifont/unifont.hex out/arm64-stage/unifont_bmp.bin
 """
 
@@ -55,6 +55,8 @@ def main() -> int:
                     raw = bytes.fromhex(bmp_hex)
                 except ValueError:
                     continue
+                if len(raw) != 16:
+                    continue
                 widths[cp] = 1
                 glyphs[cp * 32 : cp * 32 + 16] = raw
                 count += 1
@@ -63,12 +65,19 @@ def main() -> int:
                     raw = bytes.fromhex(bmp_hex)
                 except ValueError:
                     continue
+                if len(raw) != 32:
+                    continue
                 widths[cp] = 2
                 glyphs[cp * 32 : cp * 32 + 32] = raw
                 count += 1
 
     if count == 0:
         sys.stderr.write(f"ERROR: No valid BMP glyphs parsed from {src_path}\n")
+        return 1
+
+    total = len(M23U_HEADER) + len(widths) + len(glyphs)
+    if total != 2162696:
+        sys.stderr.write(f"ERROR: Unexpected output size {total} (expected 2162696)\n")
         return 1
 
     dst_abs = os.path.abspath(dst_path)
@@ -91,7 +100,6 @@ def main() -> int:
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
-    total = len(M23U_HEADER) + len(widths) + len(glyphs)
     print(f"Wrote {dst_path} ({total} bytes, {count} BMP glyphs)")
     return 0
 

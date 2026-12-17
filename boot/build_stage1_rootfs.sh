@@ -19,8 +19,9 @@ set -eu
 
 WORK=/work
 OUT="$WORK/out"
-ROOTFS=/tmp/pmos_rootfs
-INITRD=/tmp/pmos_initrd
+ROOTFS=$(mktemp -d /tmp/pmos_rootfs.XXXXXX)
+INITRD=$(mktemp -d /tmp/pmos_initrd.XXXXXX)
+trap 'rm -rf "$ROOTFS" "$INITRD"' EXIT
 SSH_PUB_PATH="${SSH_PUB_PATH:-$WORK/ssh_key.pub}"
 
 # Security gate: refuse default/empty passwords or missing SSH key
@@ -48,7 +49,6 @@ apk update
 apk add --no-cache busybox-static cpio gzip e2fsprogs e2fsprogs-extra util-linux tar unudhcpd
 
 echo "=== 2. Building resilient initramfs.cpio.gz ==="
-rm -rf "$INITRD"
 for d in bin sbin usr/bin etc proc sys dev run tmp sysroot lib; do
     mkdir -p "$INITRD/$d"
 done
@@ -80,7 +80,7 @@ fi
 ls -lh "$OUT/initramfs.cpio.gz"
 
 echo "=== 3. Bootstrapping Alpine 3.21 aarch64 Stage 1 rootfs ==="
-rm -rf "$ROOTFS" && mkdir -p "$ROOTFS/etc/apk"
+mkdir -p "$ROOTFS/etc/apk"
 cp /etc/apk/repositories "$ROOTFS/etc/apk/repositories"
 cp -a /etc/apk/keys "$ROOTFS/etc/apk/"
 

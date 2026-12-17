@@ -37,6 +37,7 @@ bdwlan.b*
 *.cnt
 *.jpg
 *.yuv
+*.ppm
 .mac.info
 id_*
 *.pem

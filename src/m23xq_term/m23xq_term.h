@@ -73,7 +73,8 @@ typedef struct {
     uint32_t height;
     uint32_t pitch;
     uint64_t fb_size;
-    uint32_t *fb;
+    uint32_t *fb;       /* Live DRM scanout buffer (mmap) */
+    uint32_t *back;     /* RAM shadow backbuffer (all drawing targets here) */
     struct drm_mode_modeinfo mode;
     int screen_on;
     int brightness;
@@ -97,6 +98,7 @@ typedef struct {
     vt_cell_t cells[TERM_MAX_ROWS][TERM_MAX_COLS];
     vt_cell_t alt_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
     int in_alt;
+    int app_cursor; /* DECCKM (?1h/l): arrows/Home/End send ESC O x */
     int cx, cy;
     int saved_cx, saved_cy;
     int alt_saved_cx, alt_saved_cy;
@@ -105,9 +107,10 @@ typedef struct {
     int cursor_visible;
     int sync_update;
     int64_t sync_start_ms;
+    int64_t last_render_ms;
     uint32_t cur_fg, cur_bg;
     int cur_bold, cur_dim, cur_rev;
-    int esc_state; /* 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=charset, 5=OSC_ESC */
+    int esc_state; /* 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=charset, 5=OSC_ESC, 6=STR, 7=STR_ESC */
     char csi_buf[128];
     int csi_len;
     char osc_buf[128];
@@ -146,9 +149,10 @@ typedef struct {
     int kind;
     const char *label;
     const char *sym_label;
+    const char *sym_shift_label;
     const char *kor_label;
     const char *kor_shift_label;
-    char ch, shift_ch, sym_ch;
+    char ch, shift_ch, sym_ch, sym_shift_ch;
 } vkey_t;
 
 typedef struct {
@@ -165,7 +169,10 @@ typedef struct {
     int num_keys;
     int shift, sym, kor, ctrl;
     int pressed_key;
-    int hw_shift, hw_ctrl, hw_altgr;
+    int prev_pressed_key;
+    int prev_layer_mask;
+    int full_redraw;
+    int hw_shift, hw_ctrl;
     kor_ime_t ime;
     int dirty;
     int ts_fd;
@@ -184,11 +191,13 @@ void send_pty(int pty_fd, const char *s, size_t n);
 void layout_compute(layout_t *l, int fb_w, int fb_h);
 int drm_init(fb_state_t *fb);
 int drm_set_power(fb_state_t *fb, int on);
+void drm_flush_band(fb_state_t *fb, int y0, int y1);
 void drm_flush(fb_state_t *fb);
 void drm_cleanup(fb_state_t *fb);
 void set_backlight(int level);
 void unifont_init(fb_state_t *fb, const char *path);
 void unifont_cleanup(fb_state_t *fb);
+int cp_cell_width(uint32_t cp);
 int is_wide_cp(uint32_t cp);
 uint32_t utf8_decode_one(const unsigned char **pp);
 int utf8_display_cols(const char *s);
@@ -218,14 +227,14 @@ void status_render(fb_state_t *fb, const layout_t *l, const status_state_t *st);
 /* ===== ime_kbd.c ===== */
 void ime_commit(kbd_state_t *kbd);
 void kbd_init_layout(kbd_state_t *kbd, const layout_t *l);
-void kbd_render(fb_state_t *fb, const layout_t *l, kbd_state_t *kbd);
+void kbd_render(fb_state_t *fb, const layout_t *l, kbd_state_t *kbd, int *dirty_y0, int *dirty_y1);
 void kbd_open_inputs(kbd_state_t *kbd);
 void kbd_rescan_hw_keyboards(kbd_state_t *kbd);
 void kbd_drop_hw_keyboard(kbd_state_t *kbd, int idx);
 void kbd_close_inputs(kbd_state_t *kbd);
 void kbd_handle_touch_tap(kbd_state_t *kbd, fb_state_t *fb, const layout_t *l,
-                          int tx, int ty, int pty_fd);
+                          int tx, int ty, int pty_fd, int app_cursor);
 void kbd_handle_hw_key(kbd_state_t *kbd, fb_state_t *fb, uint16_t code,
-                       int32_t val, int pty_fd);
+                       int32_t val, int pty_fd, int app_cursor);
 
 #endif /* M23XQ_TERM_H */

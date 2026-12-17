@@ -202,7 +202,7 @@ if [ "${1:-}" = "--capture" ]; then
         fi
     ' _ "$ADSP_PATH" "$ENV_LIBS" "$ROOT" "$CAM_ID" "$CAP_W" "$CAP_H"
     TMP_OUT=$(mktemp "${OUT_DIR}/.m23xq-cam.XXXXXX")
-    if ! install -m 644 "$ROOT/run-bin/capture.jpg" "$TMP_OUT" || [ -L "$HOST_OUT" ] || ! mv -f "$TMP_OUT" "$HOST_OUT"; then
+    if ! install -m 644 "$ROOT/run-bin/capture.jpg" "$TMP_OUT" || [ -L "$HOST_OUT" ] || ! mv -fT "$TMP_OUT" "$HOST_OUT"; then
         rm -f "$TMP_OUT"
         echo "ERROR: Failed to save captured JPEG to $HOST_OUT" >&2
         exit 1
