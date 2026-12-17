@@ -4,7 +4,41 @@ name="m23xq-term"
 description="Galaxy Buddy2 / M23 5G Native DRM/KMS Touch Terminal"
 supervisor=supervise-daemon
 command="/usr/local/bin/m23xq-term"
+command_args=""
 
 depend() {
     after m23xq-wifi-connect
+}
+
+start_pre() {
+    command_args=""
+    if [ -n "${M23XQ_AUTOLOGIN_USER:-}" ]; then
+        case "$M23XQ_AUTOLOGIN_USER" in
+            root|-*|*[!a-zA-Z0-9._-]*)
+                eerror "Invalid M23XQ_AUTOLOGIN_USER (must be a non-root username)"
+                return 1
+                ;;
+        esac
+        command_args="$command_args --autologin $M23XQ_AUTOLOGIN_USER"
+    fi
+    if [ "${M23XQ_INET_PROBE:-1}" = "0" ]; then
+        command_args="$command_args --no-inet-probe"
+    fi
+    if [ -n "${M23XQ_FONT_PATH:-}" ]; then
+        case "$M23XQ_FONT_PATH" in
+            /*)
+                case "$M23XQ_FONT_PATH" in
+                    *[!a-zA-Z0-9._/-]*)
+                        eerror "Invalid M23XQ_FONT_PATH (unsafe characters)"
+                        return 1
+                        ;;
+                esac
+                command_args="$command_args --font $M23XQ_FONT_PATH"
+                ;;
+            *)
+                eerror "Invalid M23XQ_FONT_PATH (must be an absolute path)"
+                return 1
+                ;;
+        esac
+    fi
 }

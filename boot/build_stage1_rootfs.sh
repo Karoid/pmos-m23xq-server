@@ -172,7 +172,20 @@ mkdir -p "$ROOTFS/home/user/.ssh"
 cp "$SSH_PUB_PATH" "$ROOTFS/home/user/.ssh/authorized_keys"
 chmod 700 "$ROOTFS/home/user/.ssh"
 chmod 600 "$ROOTFS/home/user/.ssh/authorized_keys"
-chroot "$ROOTFS" chown -R user:user /home/user/.ssh
+
+# Configure UTF-8 + TrueColor defaults for modern TUIs and Korean/Unicode input
+cat <<'EOF' > "$ROOTFS/home/user/.profile"
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+export COLORTERM=truecolor
+EOF
+cat <<'EOF' > "$ROOTFS/home/user/.inputrc"
+set input-meta on
+set output-meta on
+set convert-meta off
+EOF
+chmod 644 "$ROOTFS/home/user/.profile" "$ROOTFS/home/user/.inputrc"
+chroot "$ROOTFS" chown -R user:user /home/user/.ssh /home/user/.profile /home/user/.inputrc
 
 # Hardened SSH defaults: key-only authentication, no root SSH login, no keyboard-interactive
 sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' "$ROOTFS/etc/ssh/sshd_config"
@@ -186,6 +199,7 @@ grep -q '^KbdInteractiveAuthentication ' "$ROOTFS/etc/ssh/sshd_config" || echo '
 for svc in pmos-usb-net m23xq-wifi m23xq-wifi-connect m23xq-bt m23xq-term m23xq-zram; do
     install -Dm755 "$WORK/openrc/init.d/$svc" "$ROOTFS/etc/init.d/$svc"
 done
+install -Dm644 "$WORK/openrc/conf.d/m23xq-term" "$ROOTFS/etc/conf.d/m23xq-term"
 install -Dm644 "$WORK/openrc/udev/77-mm-m23xq-ipa.rules" "$ROOTFS/etc/udev/rules.d/77-mm-m23xq-ipa.rules"
 install -Dm644 "$WORK/openrc/modprobe.d/v4l2loopback.conf" "$ROOTFS/etc/modprobe.d/v4l2loopback.conf"
 

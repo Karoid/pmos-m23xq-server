@@ -29,7 +29,7 @@ Tested live on **Samsung Galaxy Buddy2 (`SM-M236L`, 4 GiB RAM / 128 GiB UFS)** r
 | **Bluetooth 5.0** | Working | WCN3991 UART HCI (`wcn3991-bt-attach`) + BlueZ (`hci0`) + restored upstream Linux 4.19.325 `net/bluetooth/hci_sock.c` |
 | **Internal Audio (Speaker & Mic)** | Working | `PROJECT_NAME=m23xq` (`tfa98xx` speaker amp + `wcd938x` codec + ADSP), ALSA playback & capture verified |
 | **Camera (5 Sensors, HW ISP)** | Working (**0 MiB idle RAM**) | On-demand Bionic Camera HAL3 + Gralloc1 bridge (`camx-bridge` + `libcamx_shim.so`, Apache-2.0) running in an ephemeral read-only `super`/`dsp` chroot (filesystem view, not a security sandbox): **1920×1080 HW-ISP JPEG capture** AND **live V4L2 webcam streaming** via `v4l2loopback` (`/dev/video20`) |
-| **On-Screen Terminal & Touch Input** | Working (~344 KB VmRSS + 10.4 MiB DRM FB) | Native DRM/KMS 1080×2408 terminal (`m23xq-term`) with multi-layer touch keyboard, Power-key sleep/wake, Volume brightness, and USB/BT physical keyboard support (zero Mesa/Wayland/X11). Spawns `/bin/login` so physical console access requires account authentication. |
+| **On-Screen Terminal & Touch Input** | Working (~344 KB VmRSS + 10.4 MiB DRM FB) | Native DRM/KMS 1080×2408 terminal (`m23xq-term`) with notch/corner-safe status bar (internet, IP, clock, battery, `[OFF]`), Korean 2-Bulsik (`한/영`) + English + symbol touch keyboard, UTF-8/TrueColor TUI support (tested with Claude Code), Power-key sleep/wake, Volume brightness, and USB/BT keyboard support (zero Mesa/Wayland/X11). Defaults to `/bin/login`; opt-in non-root auto-login available via `/etc/conf.d/m23xq-term`. |
 
 ---
 
@@ -62,11 +62,12 @@ Tested live on **Samsung Galaxy Buddy2 (`SM-M236L`, 4 GiB RAM / 128 GiB UFS)** r
 │   ├── m23xq_term.c                 # Native DRM/KMS 1080x2408 touchscreen terminal (GPL-2.0-only)
 │   └── font8x16.h                   # Linux kernel lib/fonts/font_8x16.c (GPL-2.0-only)
 ├── scripts/
+│   ├── build-unifont-table.py       # Generates optional GNU Unifont BMP bitmap table for m23xq-term
 │   ├── extract-vendor-firmware.sh   # Extracts blobs strictly RO from YOUR device's super & efs
 │   ├── m23xq-cam.sh                 # On-demand CamX capture & v4l2loopback stream wrapper
 │   ├── m23xq-lte.sh                 # ModemManager 5G/LTE data & SMS helper
 │   └── stage2-migrate.sh            # Safe Stage 1 (cache) -> Stage 2 (userdata) migration
-└── openrc/                          # OpenRC init scripts, udev rules, modprobe, Docker daemon.json
+└── openrc/                          # OpenRC init.d, conf.d, udev rules, modprobe, Docker daemon.json
 ```
 
 ---
@@ -177,6 +178,9 @@ Tested live on **Samsung Galaxy Buddy2 (`SM-M236L`, 4 GiB RAM / 128 GiB UFS)** r
    sudo install -Dm755 -o 0 -g 0 wlfw-bdf-loader /usr/bin/wlfw-bdf-loader
    sudo install -Dm755 -o 0 -g 0 wcn3991-bt-attach /usr/bin/wcn3991-bt-attach
    sudo install -Dm755 -o 0 -g 0 m23xq-term /usr/local/bin/m23xq-term
+   sudo install -Dm644 -o 0 -g 0 openrc/conf.d/m23xq-term /etc/conf.d/m23xq-term
+   # Optional: install GNU Unifont BMP table for Hangul/Unicode glyphs (generated via scripts/build-unifont-table.py)
+   [ -f unifont_bmp.bin ] && sudo install -Dm644 -o 0 -g 0 unifont_bmp.bin /usr/share/m23xq-term/unifont_bmp.bin
    sudo install -Dm755 -o 0 -g 0 camx-bridge /usr/bin/camx-bridge
    sudo install -Dm755 -o 0 -g 0 libcamx_shim.so /usr/lib/libcamx_shim.so
    sudo ldconfig 2>/dev/null || true
@@ -270,9 +274,11 @@ sudo m23xq-lte sms-list
 sudo m23xq-lte sms-send <RECIPIENT_NUMBER> "Hello from m23xq"
 
 # On-screen terminal (m23xq-term)
+# - Notch/corner-safe top status bar: internet status (NET/OFF), Wi-Fi IP, clock, battery %, [OFF] sleep
 # - Power button / top-right [OFF]: toggle LCD + touch sleep while keeping shell alive
 # - Volume Up / Down: adjust backlight brightness
-# - Plug in USB OTG or pair Bluetooth keyboard for physical typing alongside touch keyboard
+# - Korean 2-Bulsik / English toggle: touch '한/영' key, or USB/BT keyboard Right Alt / Hangul / Shift+Space
+# - Optional auto-login & offline probe settings: edit /etc/conf.d/m23xq-term (see AGENTS.md Section 4.5)
 ```
 
 ---
