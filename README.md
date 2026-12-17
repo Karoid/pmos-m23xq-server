@@ -59,7 +59,7 @@ Tested live on **Samsung Galaxy Buddy2 (`SM-M236L`, 4 GiB RAM / 128 GiB UFS)** r
 │   ├── wcn3991_bt_attach.c          # WCN3991 UART firmware/NVM loader + HCI_UART_H4 (GPL-2.0-only)
 │   ├── camx_bridge.c                # Freestanding Bionic Camera HAL3 + Gralloc1 bridge (Apache-2.0)
 │   ├── libcamx_shim.c               # Bionic LD_PRELOAD property + HIDL fast-fail shim (Apache-2.0)
-│   ├── m23xq_term.c                 # Native DRM/KMS 1080x2408 touchscreen terminal (GPL-2.0-only)
+│   ├── m23xq_term/                  # Modular native DRM/KMS touchscreen terminal (GPL-2.0-only)
 │   └── font8x16.h                   # Linux kernel lib/fonts/font_8x16.c (GPL-2.0-only)
 ├── scripts/
 │   ├── build-unifont-table.py       # Generates optional GNU Unifont BMP bitmap table for m23xq-term
@@ -285,6 +285,6 @@ sudo m23xq-lte sms-send <RECIPIENT_NUMBER> "Hello from m23xq"
 
 ## Licensing & Attribution
 
-- **Default license ([`LICENSE`](./LICENSE) / [`LICENSES/GPL-2.0-only.txt`](./LICENSES/GPL-2.0-only.txt)):** GNU General Public License v2.0 only (`GPL-2.0-only`), covering all build scripts, OpenRC services, kernel patches, `src/wlfw_bdf_loader.c`, `src/wcn3991_bt_attach.c`, `src/m23xq_term.c`, and `src/font8x16.h` (extracted from Linux kernel `lib/fonts/font_8x16.c`).
+- **Default license ([`LICENSE`](./LICENSE) / [`LICENSES/GPL-2.0-only.txt`](./LICENSES/GPL-2.0-only.txt)):** GNU General Public License v2.0 only (`GPL-2.0-only`), covering all build scripts, OpenRC services, kernel patches, `src/wlfw_bdf_loader.c`, `src/wcn3991_bt_attach.c`, `src/m23xq_term/`, and `src/font8x16.h` (extracted from Linux kernel `lib/fonts/font_8x16.c`).
 - **Exception for Android Bionic CamX bridge ([`LICENSES/Apache-2.0.txt`](./LICENSES/Apache-2.0.txt)):** `src/camx_bridge.c` and `src/libcamx_shim.c` are licensed under **Apache-2.0** for compatibility with the AOSP `hardware/libhardware` ABI interface declarations (`Copyright (C) The Android Open Source Project`) that they mirror.
 - No Samsung, Qualcomm, or Android proprietary binaries or firmware blobs are included in this repository. Users must extract firmware only from hardware they legally own.

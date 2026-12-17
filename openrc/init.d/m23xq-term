@@ -21,9 +21,14 @@ start_pre() {
         esac
         command_args="$command_args --autologin $M23XQ_AUTOLOGIN_USER"
     fi
-    if [ "${M23XQ_INET_PROBE:-1}" = "0" ]; then
-        command_args="$command_args --no-inet-probe"
-    fi
+    case "${M23XQ_INET_PROBE:-0}" in
+        1) command_args="$command_args --inet-probe" ;;
+        0|"") ;;
+        *)
+            eerror "Invalid M23XQ_INET_PROBE (expected 0 or 1)"
+            return 1
+            ;;
+    esac
     if [ -n "${M23XQ_FONT_PATH:-}" ]; then
         case "$M23XQ_FONT_PATH" in
             /*)

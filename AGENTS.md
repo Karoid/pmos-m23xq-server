@@ -127,7 +127,7 @@ docker run --rm --platform linux/arm64 \
     # 5. Repository C helpers (musl arm64)
     gcc -O2 -Wall -Wextra /work/src/wlfw_bdf_loader.c -lqrtr -o /work/out/arm64-stage/wlfw-bdf-loader
     gcc -O2 -Wall -Wextra /work/src/wcn3991_bt_attach.c -o /work/out/arm64-stage/wcn3991-bt-attach
-    gcc -O2 -Wall -Wextra -I/usr/include/libdrm /work/src/m23xq_term.c -o /work/out/arm64-stage/m23xq-term
+    gcc -O2 -Wall -Wextra -I/usr/include/libdrm /work/src/m23xq_term/*.c -o /work/out/arm64-stage/m23xq-term
     strip /work/out/arm64-stage/m23xq-term
   '
 ```
@@ -184,40 +184,41 @@ Wi-Fi traps handled by `openrc/init.d/m23xq-wifi` + `src/wlfw_bdf_loader.c`:
 6. **Super partition offsets**: Inspect your device's `super` LP metadata (`lpdump`) and override `SUPER_SYS_OFFSET`, `SUPER_SYS_SIZE`, `SUPER_VND_OFFSET`, `SUPER_VND_SIZE` if your stock firmware differs from `SM-M236L` Android 14.
 
 ### 4.5 Native DRM/KMS Touchscreen Terminal (`m23xq-term`)
-- Uses pure Linux DRM/KMS dumb-buffer ioctls (`<drm.h>`, `<drm_mode.h>`) on `/dev/dri/card0` (`DSI-1`, `1080×2408`) — zero Mesa/Wayland/X11 (~66 KB binary, ~344 KB VmRSS + ~10.4 MiB dumb framebuffer).
-- **Notch & rounded-corner safe status bar (`y = 0..102`, `TERM_Y0 = 112`, `66×43` grid):**
-  - Left of teardrop camera notch (`x = 58..388`, inset `58px` from top-left curve): internet reachability indicator (`■ NET` / `■ OFF`, or `■ LAN` when `--no-inet-probe` is set) + `wlan0` IPv4 address.
+- Modular C implementation in `src/m23xq_term/` (`drm_fb.c`, `vt_emu.c`, `status_bar.c`, `ime_kbd.c`, `main.c`, `m23xq_term.h`) using pure Linux DRM/KMS dumb-buffer ioctls (`<drm.h>`, `<drm_mode.h>`) on `/dev/dri/card0` (`DSI-1`, `1080×2408`) — zero Mesa/Wayland/X11 (~66 KB binary, ~344 KB VmRSS + ~10.4 MiB dumb framebuffer).
+- **Notch & rounded-corner safe status bar (`y = 0..102`, `TERM_Y0 = 112`, `66×43` grid on `1080×2408`; proportional fallback on other panel sizes):**
+  - Left of teardrop camera notch (`x = 58..388`, inset `58px` from top-left curve): network indicator (`■ LAN` / `■ OFF` via shell-free `getifaddrs()` on `wlan0` by default, or `■ NET` / `■ OFF` when `--inet-probe` is explicitly enabled) + `wlan0` IPv4 address.
   - Center (`x = 388..632`): cleared for the `m23xq` teardrop front-camera cutout (terminal row 0 starts below the cutout at `y = 112`).
-  - Right of teardrop notch (`x = 632..1016`, inset `64px` from top-right curve): local `HH:MM` clock + mini battery icon & percentage (`+` when charging) + `[OFF]` screen-sleep button (`x = 892..1016, y = 26..86`).
+  - Right of teardrop notch (`x = 632..1016`, inset `64px` from top-right curve): local `HH:MM` clock + mini battery icon & percentage (`+` when charging, read directly from sysfs) + `[OFF]` screen-sleep button (`x = 892..1016, y = 26..86`).
   - Optional local timezone for status bar clock: `apk add --no-cache tzdata && ln -sf /usr/share/zoneinfo/<Region>/<City> /etc/localtime`.
-- **Modern TUI & Unicode / Hangul support (verified with Claude Code TUI):**
-  - Full UTF-8 decoding with optional **GNU Unifont BMP bitmap table** (`/usr/share/m23xq-term/unifont_bmp.bin`, 57,084 glyphs including all 11,172 Hangul syllables, box-drawing, and block art), falling back cleanly to built-in ASCII `src/font8x16.h` if the table is absent.
-  - Generate `unifont_bmp.bin` locally on your host from any GNU Unifont `.hex`/`.hex.gz` file (e.g., Debian/Ubuntu `unifont-bin` package `/usr/share/unifont/unifont.hex`, GPLv2+ with font embedding exception — no binary blob committed to this repo):
+- **Modern TUI & Unicode / Hangul support (verified with live Claude Code TUI):**
+  - Strict RFC 3629 UTF-8 decoding with optional magic-validated **M23U GNU Unifont BMP bitmap table** (`/usr/share/m23xq-term/unifont_bmp.bin`, `2,162,696` bytes with `M23U\x01` header, 57,084 glyphs including all 11,172 Hangul syllables, box-drawing, and block art), falling back cleanly to built-in ASCII `src/font8x16.h` if absent.
+  - Generate `unifont_bmp.bin` locally on your host from any GNU Unifont `.hex`/`.hex.gz` file (e.g., Debian/Ubuntu `unifont-bin` `/usr/share/unifont/unifont.hex`, GPLv2+ with font embedding exception — no binary blob committed to this repo):
     ```bash
     python3 scripts/build-unifont-table.py /usr/share/unifont/unifont.hex out/arm64-stage/unifont_bmp.bin
     # Install on device:
     sudo install -Dm644 -o 0 -g 0 unifont_bmp.bin /usr/share/m23xq-term/unifont_bmp.bin
     ```
-  - **Korean 2-Bulsik IME + multi-layer keyboard**: touch keyboard includes a **`한/영`** toggle (`QWERTY` ↔ `두벌식` ↔ symbols); attached USB/BT keyboards toggle Korean/English via **`Right Alt`**, **`Hangul`**, or **`Shift+Space`** (physical keyboards are grabbed exclusively with `EVIOCGRAB`).
-  - **TUI emulation**: `TERM=xterm-256color`, `COLORTERM=truecolor`, `LANG=C.UTF-8`, TrueColor (`38;2`/`48;2`), 256-color, SGR Dim (`ESC[2m`), VT100 deferred wrap (`DECAWM`), DECSTBM scroll regions (`CSI r`, `CSI S/T/L/M`, `ESC M`), alternate screen (`?1049h/l`), cursor show/hide (`?25h/l`), synchronized output (`?2026h/l`), strict private CSI prefix isolation (`?`, `>`, `<`, `=`), and terminal query responses (`OSC 11;?`, `OSC 10;?`, `CSI c`, `CSI 6 n`).
-- **Cold-boot backlight trap**: On first cold-boot `DRM_IOCTL_MODE_SETCRTC`, Samsung's SDE splash-disable callback fires ~170 ms later and resets backlight to `0`. `src/m23xq_term.c` waits 350 ms and re-asserts brightness.
+  - **Korean 2-Bulsik IME + multi-layer keyboard**: touch keyboard includes a **`한/영`** toggle (`QWERTY` ↔ `두벌식` ↔ symbols); attached USB/BT keyboards toggle Korean/English via **`Right Alt`**, **`Hangul`**, or **`Shift+Space`** (physical keyboards are grabbed exclusively with `EVIOCGRAB` and released cleanly on exit).
+  - **TUI emulation**: `TERM=xterm-256color`, `COLORTERM=truecolor`, `LANG=C.UTF-8`, TrueColor (`38;2;r;g;b` and ISO 8613-6 colon syntax `38:2::r:g:b`), 256-color, SGR Dim (`ESC[2m`), VT100 deferred wrap (`DECAWM`), DECSTBM scroll regions (`CSI r`, `CSI S/T/L/M`, `ESC M`), alternate screen (`?1049h/l`), cursor show/hide (`?25h/l`), synchronized output (`?2026h/l`) with automatic 200 ms safety timeout, full VT state reset on shell respawn, strict private CSI prefix isolation (`?`, `>`, `<`, `=`), and terminal query responses (`OSC 11;?`, `OSC 10;?`, `CSI c`, `CSI 6 n`).
+- **Cold-boot backlight trap**: On first cold-boot `DRM_IOCTL_MODE_SETCRTC`, Samsung's SDE splash-disable callback fires ~170 ms later and resets backlight to `0`. `src/m23xq_term/drm_fb.c` waits 350 ms and re-asserts brightness.
 - **Configuration & CLI Options (`/etc/conf.d/m23xq-term` and CLI flags):**
 
   | Option (`openrc/conf.d/m23xq-term`) | CLI Flag | Default | Purpose & Security Notes |
   |---|---|---|---|
-  | `M23XQ_AUTOLOGIN_USER=""` | `--autologin <user>` | Empty (`/bin/login`) | **Opt-in** console auto-login for an existing non-root user (`root` and invalid usernames are strictly rejected; fails closed to `/bin/login`). **Security warning:** enabling auto-login bypasses password login on the physical screen/keyboard — use **only** on physically trusted personal devices, and remember that `docker` group membership or passwordless `sudo` makes that user root-equivalent. |
-  | `M23XQ_INET_PROBE="1"` | `--no-inet-probe` | `"1"` (enabled) | Set to `"0"` (or pass `--no-inet-probe`) to disable the periodic 15 s TCP probe to `1.1.1.1:443` / `8.8.8.8:53` on offline or air-gapped deployments (status bar shows `LAN`/`OFF` from `wlan0` IPv4 instead). |
-  | `M23XQ_FONT_PATH=""` | `--font <path>` | `/usr/share/m23xq-term/unifont_bmp.bin` | Override path to a regular-file GNU Unifont BMP bitmap table. |
-  | *(CLI only)* | `--render-ppm <in> <out.ppm>` | — | Offline visual QA renderer: feeds `<in>` PTY capture into the virtual `1080×2408` framebuffer and writes `<out.ppm>` (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`). |
+  | `M23XQ_AUTOLOGIN_USER=""` | `--autologin <user>` | Empty (`/bin/login`) | **Opt-in** console auto-login for an existing non-root user (`root` and invalid usernames are strictly rejected; invoked via `su - -- <user>`, fails closed to `/bin/login`, no implicit env override). **Security warning:** enabling auto-login bypasses password login on the physical screen/keyboard — use **only** on physically trusted personal devices, and remember that `docker` group membership or passwordless `sudo` makes that user root-equivalent. |
+  | `M23XQ_INET_PROBE="0"` | `--inet-probe` / `--no-inet-probe` | `"0"` (disabled) | **Privacy-first default:** zero outbound traffic; status bar shows `LAN`/`OFF` purely from local `wlan0` IPv4 via `getifaddrs()`. Set to `"1"` (or pass `--inet-probe`) to enable a 100% non-blocking async 15 s TCP reachability probe (`1.1.1.1:443` / `8.8.8.8:53`, 0 ms event-loop blocking) displaying `NET`/`OFF`. |
+  | `M23XQ_FONT_PATH=""` | `--font <path>` | `/usr/share/m23xq-term/unifont_bmp.bin` | Override path to an `M23U`-validated regular-file GNU Unifont BMP bitmap table. |
+  | *(CLI only)* | `--render-ppm <in> <out.ppm>` | — | Offline visual QA renderer: feeds `<in>` PTY capture into a virtual `1080×2408` framebuffer and writes `<out.ppm>` (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`). |
 
-  Example to opt into console auto-login for `user` on a personal device:
+  Example to opt into console auto-login for `user` and enable the async internet indicator on a personal device:
   ```bash
   sudo sed -i 's/^M23XQ_AUTOLOGIN_USER=.*/M23XQ_AUTOLOGIN_USER="user"/' /etc/conf.d/m23xq-term
+  sudo sed -i 's/^M23XQ_INET_PROBE=.*/M23XQ_INET_PROBE="1"/' /etc/conf.d/m23xq-term
   sudo rc-service m23xq-term restart
   ```
 - Compile inside Alpine 3.21 `aarch64` (`apk add gcc musl-dev linux-headers libdrm-dev`):
   ```bash
-  gcc -O2 -Wall -Wextra -I/usr/include/libdrm src/m23xq_term.c -o m23xq-term && strip m23xq-term
+  gcc -O2 -Wall -Wextra -I/usr/include/libdrm src/m23xq_term/*.c -o m23xq-term && strip m23xq-term
   ```
 
 ### 4.6 Docker on Android 4.19 Kernel

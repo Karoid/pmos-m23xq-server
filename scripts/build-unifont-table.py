@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Karoid
-"""Convert a GNU Unifont .hex (or .hex.gz) file into the flat BMP bitmap table
+"""Convert a GNU Unifont .hex (or .hex.gz) file into the M23U BMP bitmap table
 consumed by m23xq-term (/usr/share/m23xq-term/unifont_bmp.bin).
 
-Binary format (2,162,688 bytes total):
-  - Bytes [0 .. 65535]:          width per BMP codepoint (0=missing, 1=8x16, 2=16x16)
-  - Bytes [65536 .. 2162687]:    32-byte glyph slot per BMP codepoint
+Binary format (2,162,696 bytes total):
+  - Bytes [0 .. 7]:              8-byte header ("M23U" + version=1 + 3 zero bytes)
+  - Bytes [8 .. 65543]:          width per BMP codepoint (0=missing, 1=8x16, 2=16x16)
+  - Bytes [65544 .. 2162695]:    32-byte glyph slot per BMP codepoint
                                  (8x16 uses first 16 bytes; 16x16 uses all 32 bytes)
 
 Example (using Debian/Ubuntu 'unifont-bin' or upstream GNU Unifont .hex.gz):
@@ -16,6 +17,9 @@ Example (using Debian/Ubuntu 'unifont-bin' or upstream GNU Unifont .hex.gz):
 import gzip
 import os
 import sys
+import tempfile
+
+M23U_HEADER = b"M23U\x01\x00\x00\x00"
 
 
 def open_text(path: str):
@@ -47,12 +51,18 @@ def main() -> int:
             if cp < 0 or cp >= 0x10000:
                 continue
             if len(bmp_hex) == 32:
-                raw = bytes.fromhex(bmp_hex)
+                try:
+                    raw = bytes.fromhex(bmp_hex)
+                except ValueError:
+                    continue
                 widths[cp] = 1
                 glyphs[cp * 32 : cp * 32 + 16] = raw
                 count += 1
             elif len(bmp_hex) == 64:
-                raw = bytes.fromhex(bmp_hex)
+                try:
+                    raw = bytes.fromhex(bmp_hex)
+                except ValueError:
+                    continue
                 widths[cp] = 2
                 glyphs[cp * 32 : cp * 32 + 32] = raw
                 count += 1
@@ -61,13 +71,28 @@ def main() -> int:
         sys.stderr.write(f"ERROR: No valid BMP glyphs parsed from {src_path}\n")
         return 1
 
-    os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
-    tmp_path = dst_path + ".tmp"
-    with open(tmp_path, "wb") as out:
-        out.write(widths)
-        out.write(glyphs)
-    os.replace(tmp_path, dst_path)
-    print(f"Wrote {dst_path} ({len(widths) + len(glyphs)} bytes, {count} BMP glyphs)")
+    dst_abs = os.path.abspath(dst_path)
+    dst_dir = os.path.dirname(dst_abs)
+    os.makedirs(dst_dir, exist_ok=True)
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=dst_dir, prefix=".unifont.", delete=False
+        ) as out:
+            tmp_path = out.name
+            out.write(M23U_HEADER)
+            out.write(widths)
+            out.write(glyphs)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, dst_abs)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+    total = len(M23U_HEADER) + len(widths) + len(glyphs)
+    print(f"Wrote {dst_path} ({total} bytes, {count} BMP glyphs)")
     return 0
 
 
